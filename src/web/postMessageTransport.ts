@@ -101,6 +101,10 @@ const isSecureSignerUrl = (value: string): boolean => {
   }
 };
 
+// The name of the signer window for `url`, so a later sign-in reuses a signer
+// window of the same origin that is still open instead of opening another.
+const signerWindowName = (url: string): string => `${new URL(url).origin}-signer-window`;
+
 // Tracks whether we're inside a click event handler.
 // Capture phase sets true, bubble phase resets to false.
 let withinClick = false;
@@ -192,7 +196,7 @@ export class PostMessageTransport implements Transport {
           ? this.#options.window.open('about:blank', '_blank', this.#options.windowOpenerFeatures)
           : this.#options.window.open(
               url,
-              `${new URL(url).origin}-signer-window`,
+              signerWindowName(url),
               this.#options.windowOpenerFeatures,
             );
       if (!result) {
@@ -242,6 +246,9 @@ export class PostMessageTransport implements Transport {
       signerWindow.close();
       throw new PostMessageTransportError('Invalid signer RPC url');
     }
+    // Still at about:blank, so same-origin: it takes the name it would have
+    // been opened with had the URL been known.
+    signerWindow.name = signerWindowName(url);
     signerWindow.location.replace(url);
   }
 

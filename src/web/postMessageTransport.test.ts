@@ -198,6 +198,7 @@ describe('PostMessageTransport', () => {
       const channel = await channelPromise;
 
       expect(signerWindow.location.replace).toHaveBeenCalledWith(`${signerOrigin}/sign`);
+      expect((signerWindow as { name?: string }).name).toBe(`${signerOrigin}-signer-window`);
       expect(channel.closed).toBe(false);
     });
 
