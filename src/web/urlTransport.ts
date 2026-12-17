@@ -7,8 +7,14 @@ export class UrlTransportError extends Error {}
 
 /** Options for creating a {@link UrlTransport}. */
 export interface UrlTransportOptions {
-  /** The signer's ICRC-167 transport URL. Must be a secure context (HTTPS, localhost, or 127.0.0.1). */
-  url: string;
+  /**
+   * The signer's ICRC-167 transport URL. Must be a secure context (HTTPS, localhost, or 127.0.0.1).
+   *
+   * A promise lets a relying party finish building the URL (e.g. a query
+   * parameter it reads from its own origin) before the flow leaves the page:
+   * the redirect waits for it, as it waits for a pending `memoize` step.
+   */
+  url: string | Promise<string>;
   /**
    * The relying party callback URL the signer returns the response to. Must be
    * an absolute URL, on an origin the relying party controls, declared in that
@@ -107,7 +113,8 @@ export class UrlTransport implements Transport {
   readonly #flow: UrlFlow;
 
   constructor(options: UrlTransportOptions) {
-    if (!isSecureContextUrl(options.url)) {
+    // A promised URL is checked where the flow navigates, once it is known.
+    if (typeof options.url === 'string' && !isSecureContextUrl(options.url)) {
       throw new UrlTransportError('Invalid signer RPC url');
     }
     let callback: URL;

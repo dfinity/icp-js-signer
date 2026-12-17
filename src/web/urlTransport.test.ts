@@ -211,6 +211,51 @@ describe('UrlTransport', () => {
     });
   });
 
+  describe('promised url', () => {
+    it('holds the redirect until the url resolves, then navigates to it', async () => {
+      const location = createLocation();
+      let resolveUrl!: (url: string) => void;
+      const transport = new UrlTransport(
+        options({ url: new Promise<string>(resolve => (resolveUrl = resolve)), location }),
+      );
+
+      const channel = await transport.establishChannel();
+      await channel.send({ jsonrpc: '2.0', id: 1, method: 'icrc34_delegation' });
+      await tick();
+      expect(location.assign).not.toHaveBeenCalled();
+
+      resolveUrl(URL_);
+      await microtask();
+      await tick();
+
+      expect(location.assign).toHaveBeenCalledOnce();
+      expect(location.assign.mock.calls[0][0].startsWith(`${URL_}#`)).toBe(true);
+    });
+
+    it('refuses to navigate to a promised url that is not a secure context', async () => {
+      const location = createLocation();
+      const transport = new UrlTransport(
+        options({ url: Promise.resolve('http://signer.example.com/icrc-167'), location }),
+      );
+
+      // The sink throws inside the flush timer, surfacing as an uncaughtException.
+      const errors: unknown[] = [];
+      const onError = (error: unknown) => errors.push(error);
+      process.on('uncaughtException', onError);
+      try {
+        const channel = await transport.establishChannel();
+        await channel.send({ jsonrpc: '2.0', id: 1, method: 'icrc34_delegation' });
+        await microtask();
+        await tick();
+      } finally {
+        process.off('uncaughtException', onError);
+      }
+
+      expect(location.assign).not.toHaveBeenCalled();
+      expect(errors.map(String).join()).toMatch(/non-secure-context/);
+    });
+  });
+
   describe('promised requests across a redirect', () => {
     // The shape of a sign-in that asks for attributes: the attributes request
     // depends on a memoized nonce that is slow on the first load and replays

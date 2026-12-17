@@ -26,8 +26,8 @@ export const isSecureContextUrl = (value: string): boolean => {
 
 /** Options for creating a {@link UrlFlow}. */
 export interface UrlFlowOptions {
-  /** The signer's ICRC-167 transport URL. */
-  url: string;
+  /** The signer's ICRC-167 transport URL, or a promise of it. */
+  url: string | Promise<string>;
   /** The relying party callback URL the signer returns the response to. */
   callbackUrl: string;
   /** Storage used to persist flow progress across the redirect. */
@@ -137,8 +137,9 @@ export class UrlFlow {
   // The redirect target used for navigation. Seeded from the constructor url,
   // but on a signer return replaced by the target persisted on the first load,
   // so a second hop reaches the same signer even when the return-load url is a
-  // bare default (see StoredFlow.url).
-  #url: string;
+  // bare default (see StoredFlow.url). Undefined while a promised url has not
+  // resolved, or when it rejected.
+  #url?: string;
   // Call-order slots whose producer was async, so a replay returns a promise
   // (see StoredFlow.asyncSlots).
   #asyncSlots: Set<number>;
@@ -151,7 +152,8 @@ export class UrlFlow {
 
   constructor(options: UrlFlowOptions) {
     this.#options = options;
-    this.#url = options.url;
+    const givenUrl = typeof options.url === 'string' ? options.url : undefined;
+    this.#url = givenUrl;
     this.#asyncSlots = new Set();
     const stored = readStored(options.storage, options.storageKey);
     const expired =
@@ -183,7 +185,7 @@ export class UrlFlow {
       this.#createdAt = stored.createdAt;
       // Recover the original redirect target; the return-load url may be a
       // bare default (the query that produced it is gone on the callback).
-      this.#url = stored.url ?? options.url;
+      this.#url = stored.url ?? givenUrl;
       this.#results = { ...stored.results };
       this.#asyncSlots = new Set(stored.asyncSlots);
       this.#requestKeys = { ...stored.requestKeys };
@@ -203,6 +205,21 @@ export class UrlFlow {
       // Not a return: start fresh. Any leftover journal is ignored and
       // overwritten by the first request.
       this.#results = {};
+    }
+
+    // Hold the redirect until a promised url is known, as for a pending
+    // `memoize` step. A rejected url leaves `#url` unset, which the navigation
+    // sink refuses.
+    if (this.#url === undefined && typeof options.url !== 'string') {
+      const release = this.hold();
+      options.url
+        .then(
+          url => {
+            this.#url = url;
+          },
+          () => undefined,
+        )
+        .finally(release);
     }
   }
 
@@ -354,9 +371,9 @@ export class UrlFlow {
       state,
     });
     // Re-assert the scheme at the navigation sink: `#url` may have been restored
-    // from storage (`stored.url`) on the return load, which the constructor's
-    // secure-context check never saw.
-    if (!isSecureContextUrl(this.#url)) {
+    // from storage (`stored.url`) on the return load, or resolved from a promise,
+    // neither of which the constructor's secure-context check saw.
+    if (this.#url === undefined || !isSecureContextUrl(this.#url)) {
       throw new Error('Refusing to navigate to a non-secure-context signer URL');
     }
     this.#options.location.assign(`${this.#url}#${fragment.toString()}`);

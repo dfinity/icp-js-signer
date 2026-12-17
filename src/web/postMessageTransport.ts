@@ -10,8 +10,17 @@ export class PostMessageTransportError extends Error {}
 
 /** Options for creating a {@link PostMessageTransport}. */
 export interface PostMessageTransportOptions {
-  /** The signer's RPC URL. Must be a secure context (HTTPS, localhost, or 127.0.0.1). */
-  url: string;
+  /**
+   * The signer's RPC URL. Must be a secure context (HTTPS, localhost, or 127.0.0.1).
+   *
+   * A promise lets a relying party finish building the URL (e.g. a query
+   * parameter it reads from its own origin) without delaying the click that
+   * opens the signer window. When the promise has resolved by the time
+   * {@link PostMessageTransport.establishChannel} is called, the window opens at
+   * the URL directly. Otherwise it opens at `about:blank` within the click and
+   * navigates to the URL once the promise resolves.
+   */
+  url: string | Promise<string>;
   /**
    * Window features string passed to `window.open()`.
    * @example "toolbar=0,location=0,menubar=0,width=500,height=500,left=100,top=100"
@@ -77,6 +86,21 @@ export interface PostMessageTransportOptions {
   detectNonClickEstablishment?: boolean;
 }
 
+// Whether `value` is a URL a signer window may be opened at: HTTPS, or a
+// localhost or 127.0.0.1 host.
+const isSecureSignerUrl = (value: string): boolean => {
+  try {
+    const url = new URL(value);
+    return (
+      url.protocol === 'https:' ||
+      url.hostname === '127.0.0.1' ||
+      url.hostname.split('.').slice(-1)[0] === 'localhost'
+    );
+  } catch {
+    return false;
+  }
+};
+
 // Tracks whether we're inside a click event handler.
 // Capture phase sets true, bubble phase resets to false.
 let withinClick = false;
@@ -100,22 +124,25 @@ if (globalThis.window) {
  */
 export class PostMessageTransport implements Transport {
   readonly #options: Required<PostMessageTransportOptions>;
+  // The signer URL once known: the `url` option itself when it is a string,
+  // or the value its promise resolved to. A promise can't be inspected
+  // synchronously, and the window has to open synchronously within the click.
+  #resolvedUrl?: string;
 
   constructor(options: PostMessageTransportOptions) {
-    const isSecureContext = (() => {
-      try {
-        const url = new URL(options.url);
-        return (
-          url.protocol === 'https:' ||
-          url.hostname === '127.0.0.1' ||
-          url.hostname.split('.').slice(-1)[0] === 'localhost'
-        );
-      } catch {
-        return false;
+    if (typeof options.url === 'string') {
+      if (!isSecureSignerUrl(options.url)) {
+        throw new PostMessageTransportError('Invalid signer RPC url');
       }
-    })();
-    if (!isSecureContext) {
-      throw new PostMessageTransportError('Invalid signer RPC url');
+      this.#resolvedUrl = options.url;
+    } else {
+      // A rejected URL is reported by `establishChannel`, which awaits it.
+      options.url.then(
+        url => {
+          this.#resolvedUrl = url;
+        },
+        () => undefined,
+      );
     }
 
     this.#options = {
@@ -136,10 +163,14 @@ export class PostMessageTransport implements Transport {
 
   /**
    * Opens the signer window and establishes a communication channel
-   * via the ICRC-29 heartbeat handshake.
+   * via the ICRC-29 heartbeat handshake. When the `url` option is a promise
+   * that has not resolved yet, the window opens at `about:blank` and navigates
+   * to the URL once it resolves.
    * @throws {PostMessageTransportError} If called outside a click handler
    *   (when `detectNonClickEstablishment` is enabled), if the window
-   *   cannot be opened, or if the handshake times out.
+   *   cannot be opened, if the `url` promise rejects or resolves to a URL that
+   *   is not a secure context, if the window is closed before it navigates
+   *   there, or if the handshake times out.
    */
   establishChannel(): Promise<PostMessageChannel> {
     if (this.#options.detectNonClickEstablishment && !withinClick) {
@@ -149,13 +180,20 @@ export class PostMessageTransport implements Transport {
         ),
       );
     }
+    const url = this.#resolvedUrl;
+    if (url !== undefined && !isSecureSignerUrl(url)) {
+      return Promise.reject(new PostMessageTransportError('Invalid signer RPC url'));
+    }
     let signerWindow: Window;
     try {
-      const result = this.#options.window.open(
-        this.#options.url,
-        `${new URL(this.#options.url).origin}-signer-window`,
-        this.#options.windowOpenerFeatures,
-      );
+      const result =
+        url === undefined
+          ? this.#options.window.open('about:blank', '_blank', this.#options.windowOpenerFeatures)
+          : this.#options.window.open(
+              url,
+              `${new URL(url).origin}-signer-window`,
+              this.#options.windowOpenerFeatures,
+            );
       if (!result) {
         return Promise.reject(new PostMessageTransportError('Signer window could not be opened'));
       }
@@ -168,6 +206,34 @@ export class PostMessageTransport implements Transport {
       );
     }
 
+    if (url !== undefined) {
+      return this.#establish(signerWindow);
+    }
+    return this.#navigate(signerWindow).then(() => this.#establish(signerWindow));
+  }
+
+  // Navigates a window opened at `about:blank` to the signer URL once the `url`
+  // promise resolves, closing it when there is no URL to navigate to.
+  async #navigate(signerWindow: Window): Promise<void> {
+    let url: string;
+    try {
+      url = await this.#options.url;
+    } catch {
+      signerWindow.close();
+      throw new PostMessageTransportError('Signer RPC url could not be resolved');
+    }
+    if (!isSecureSignerUrl(url)) {
+      signerWindow.close();
+      throw new PostMessageTransportError('Invalid signer RPC url');
+    }
+    if (signerWindow.closed) {
+      throw new PostMessageTransportError('Signer window was closed');
+    }
+    signerWindow.location.replace(url);
+  }
+
+  // Runs the ICRC-29 heartbeat handshake with a window open at the signer URL.
+  #establish(signerWindow: Window): Promise<PostMessageChannel> {
     return new Promise<PostMessageChannel>((resolve, reject) => {
       let channel: PostMessageChannel;
       new HeartbeatClient({
