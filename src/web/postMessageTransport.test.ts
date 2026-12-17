@@ -166,10 +166,34 @@ describe('PostMessageTransport', () => {
 
       expect(mockWindow.open).toHaveBeenCalledWith(
         `${signerOrigin}/sign`,
-        `${signerOrigin}-signer-window`,
+        'signer-window-heartbeat-1',
         '',
       );
       expect(channel.closed).toBe(false);
+    });
+
+    it('reuses the window name of the transport each time it opens', async () => {
+      const mockWindow = createMockWindow();
+      const signerOrigin = 'https://signer.example.com';
+      mockWindow.open = vi.fn(() => createMockSignerWindow(mockWindow, signerOrigin)) as any;
+      const options = {
+        url: `${signerOrigin}/sign`,
+        window: mockWindow,
+        crypto: mockCrypto,
+        detectNonClickEstablishment: false,
+        statusPollingRate: 10,
+        establishTimeout: 1000,
+      };
+      const transport = new PostMessageTransport(options);
+      const otherTransport = new PostMessageTransport(options);
+
+      await transport.establishChannel();
+      await transport.establishChannel();
+      await otherTransport.establishChannel();
+
+      const names = vi.mocked(mockWindow.open).mock.calls.map(call => call[1]);
+      expect(names[0]).toBe(names[1]);
+      expect(names[2]).not.toBe(names[0]);
     });
 
     it('opens about:blank within the call and navigates once a pending url resolves', async () => {
@@ -191,75 +215,65 @@ describe('PostMessageTransport', () => {
       });
 
       const channelPromise = transport.establishChannel();
-      expect(mockWindow.open).toHaveBeenCalledWith('about:blank', '_blank', '');
+      expect(mockWindow.open).toHaveBeenCalledWith('about:blank', 'signer-window-heartbeat-1', '');
       expect(signerWindow.location.replace).not.toHaveBeenCalled();
 
       resolveUrl(`${signerOrigin}/sign`);
       const channel = await channelPromise;
 
       expect(signerWindow.location.replace).toHaveBeenCalledWith(`${signerOrigin}/sign`);
-      expect((signerWindow as { name?: string }).name).toBe(`${signerOrigin}-signer-window`);
       expect(channel.closed).toBe(false);
     });
 
-    it('closes the window and rejects when a pending url rejects', async () => {
+    it('closes the window instead of navigating when a pending url rejects', async () => {
       const mockWindow = createMockWindow();
-      const signerWindow = createMockSignerWindow(mockWindow, 'https://signer.example.com');
+      const signerWindow = Object.assign(
+        createMockSignerWindow(mockWindow, 'https://signer.example.com'),
+        { location: { replace: vi.fn() } },
+      );
+      signerWindow.close = vi.fn(() => (signerWindow.closed = true)) as any;
       mockWindow.open = vi.fn(() => signerWindow) as any;
       let rejectUrl!: (error: Error) => void;
 
       const transport = new PostMessageTransport({
         url: new Promise<string>((_resolve, reject) => (rejectUrl = reject)),
         window: mockWindow,
+        crypto: mockCrypto,
         detectNonClickEstablishment: false,
+        statusPollingRate: 10,
       });
 
       const channelPromise = transport.establishChannel();
       rejectUrl(new Error('lookup failed'));
 
-      await expect(channelPromise).rejects.toThrow('Signer RPC url could not be resolved');
+      await expect(channelPromise).rejects.toThrow(PostMessageTransportError);
       expect(signerWindow.close).toHaveBeenCalled();
+      expect(signerWindow.location.replace).not.toHaveBeenCalled();
     });
 
-    it('closes the window and rejects when a pending url is not a secure context', async () => {
+    it('closes the window instead of navigating when a pending url is not a secure context', async () => {
       const mockWindow = createMockWindow();
-      const signerWindow = createMockSignerWindow(mockWindow, 'http://signer.example.com');
+      const signerWindow = Object.assign(
+        createMockSignerWindow(mockWindow, 'http://signer.example.com'),
+        { location: { replace: vi.fn() } },
+      );
+      signerWindow.close = vi.fn(() => (signerWindow.closed = true)) as any;
       mockWindow.open = vi.fn(() => signerWindow) as any;
       let resolveUrl!: (url: string) => void;
 
       const transport = new PostMessageTransport({
         url: new Promise<string>(resolve => (resolveUrl = resolve)),
         window: mockWindow,
+        crypto: mockCrypto,
         detectNonClickEstablishment: false,
+        statusPollingRate: 10,
       });
 
       const channelPromise = transport.establishChannel();
       resolveUrl('http://signer.example.com/sign');
 
-      await expect(channelPromise).rejects.toThrow('Invalid signer RPC url');
+      await expect(channelPromise).rejects.toThrow(PostMessageTransportError);
       expect(signerWindow.close).toHaveBeenCalled();
-    });
-
-    it('rejects without navigating when the window is closed before a pending url resolves', async () => {
-      const mockWindow = createMockWindow();
-      const signerWindow = Object.assign(
-        createMockSignerWindow(mockWindow, 'https://signer.example.com'),
-        { location: { replace: vi.fn() } },
-      );
-      mockWindow.open = vi.fn(() => signerWindow) as any;
-      let resolveUrl!: (url: string) => void;
-
-      const transport = new PostMessageTransport({
-        url: new Promise<string>(resolve => (resolveUrl = resolve)),
-        window: mockWindow,
-        detectNonClickEstablishment: false,
-      });
-
-      const channelPromise = transport.establishChannel();
-      signerWindow.closed = true;
-      resolveUrl('https://signer.example.com/sign');
-
-      await expect(channelPromise).rejects.toThrow('Signer window was closed');
       expect(signerWindow.location.replace).not.toHaveBeenCalled();
     });
 
@@ -274,6 +288,7 @@ describe('PostMessageTransport', () => {
       const transport = new PostMessageTransport({
         url: new Promise<string>(() => undefined),
         window: mockWindow,
+        crypto: mockCrypto,
         detectNonClickEstablishment: false,
         statusPollingRate: 10,
       });
@@ -281,7 +296,7 @@ describe('PostMessageTransport', () => {
       const channelPromise = transport.establishChannel();
       signerWindow.closed = true;
 
-      await expect(channelPromise).rejects.toThrow('Signer window was closed');
+      await expect(channelPromise).rejects.toThrow(PostMessageTransportError);
       expect(signerWindow.location.replace).not.toHaveBeenCalled();
     });
 

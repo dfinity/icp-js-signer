@@ -101,10 +101,6 @@ const isSecureSignerUrl = (value: string): boolean => {
   }
 };
 
-// The name of the signer window for `url`, so a later sign-in reuses a signer
-// window of the same origin that is still open instead of opening another.
-const signerWindowName = (url: string): string => `${new URL(url).origin}-signer-window`;
-
 // Tracks whether we're inside a click event handler.
 // Capture phase sets true, bubble phase resets to false.
 let withinClick = false;
@@ -132,6 +128,9 @@ export class PostMessageTransport implements Transport {
   // or the value its promise resolved to. A promise can't be inspected
   // synchronously, and the window has to open synchronously within the click.
   #resolvedUrl?: string;
+  // The name the signer window is opened with, so this transport reuses its
+  // window while it is still open instead of opening another.
+  readonly #windowName: string;
 
   constructor(options: PostMessageTransportOptions) {
     if (typeof options.url === 'string') {
@@ -164,18 +163,18 @@ export class PostMessageTransport implements Transport {
       detectNonClickEstablishment: true,
       ...options,
     };
+    this.#windowName = `signer-window-${this.#options.crypto.randomUUID()}`;
   }
 
   /**
    * Opens the signer window and establishes a communication channel
    * via the ICRC-29 heartbeat handshake. When the `url` option is a promise
    * that has not resolved yet, the window opens at `about:blank` and navigates
-   * to the URL once it resolves.
+   * to the URL once it resolves; a URL that rejects or is not a secure context
+   * closes the window instead.
    * @throws {PostMessageTransportError} If called outside a click handler
    *   (when `detectNonClickEstablishment` is enabled), if the window
-   *   cannot be opened, if the `url` promise rejects or resolves to a URL that
-   *   is not a secure context, if the window is closed before it navigates
-   *   there, or if the handshake times out.
+   *   cannot be opened or is closed, or if the handshake times out.
    */
   establishChannel(): Promise<PostMessageChannel> {
     if (this.#options.detectNonClickEstablishment && !withinClick) {
@@ -191,14 +190,11 @@ export class PostMessageTransport implements Transport {
     }
     let signerWindow: Window;
     try {
-      const result =
-        url === undefined
-          ? this.#options.window.open('about:blank', '_blank', this.#options.windowOpenerFeatures)
-          : this.#options.window.open(
-              url,
-              signerWindowName(url),
-              this.#options.windowOpenerFeatures,
-            );
+      const result = this.#options.window.open(
+        url ?? 'about:blank',
+        this.#windowName,
+        this.#options.windowOpenerFeatures,
+      );
       if (!result) {
         return Promise.reject(new PostMessageTransportError('Signer window could not be opened'));
       }
@@ -211,49 +207,22 @@ export class PostMessageTransport implements Transport {
       );
     }
 
-    if (url !== undefined) {
-      return this.#establish(signerWindow);
+    if (url === undefined) {
+      void Promise.resolve(this.#options.url).then(
+        resolvedUrl => {
+          if (signerWindow.closed) {
+            return;
+          }
+          if (isSecureSignerUrl(resolvedUrl)) {
+            signerWindow.location.replace(resolvedUrl);
+          } else {
+            signerWindow.close();
+          }
+        },
+        () => signerWindow.close(),
+      );
     }
-    return this.#navigate(signerWindow).then(() => this.#establish(signerWindow));
-  }
 
-  // Navigates a window opened at `about:blank` to the signer URL once the `url`
-  // promise resolves, closing it when there is no URL to navigate to.
-  async #navigate(signerWindow: Window): Promise<void> {
-    // Polls the window while the url is pending, so a window the user closes
-    // fails establishment then rather than whenever the url settles.
-    let closedPoll: ReturnType<typeof setInterval> | undefined;
-    const closed = new Promise<undefined>(resolve => {
-      closedPoll = setInterval(() => {
-        if (signerWindow.closed) {
-          resolve(undefined);
-        }
-      }, this.#options.statusPollingRate);
-    });
-    let url: string | undefined;
-    try {
-      url = await Promise.race([this.#options.url, closed]);
-    } catch {
-      signerWindow.close();
-      throw new PostMessageTransportError('Signer RPC url could not be resolved');
-    } finally {
-      clearInterval(closedPoll);
-    }
-    if (url === undefined || signerWindow.closed) {
-      throw new PostMessageTransportError('Signer window was closed');
-    }
-    if (!isSecureSignerUrl(url)) {
-      signerWindow.close();
-      throw new PostMessageTransportError('Invalid signer RPC url');
-    }
-    // Still at about:blank, so same-origin: it takes the name it would have
-    // been opened with had the URL been known.
-    signerWindow.name = signerWindowName(url);
-    signerWindow.location.replace(url);
-  }
-
-  // Runs the ICRC-29 heartbeat handshake with a window open at the signer URL.
-  #establish(signerWindow: Window): Promise<PostMessageChannel> {
     return new Promise<PostMessageChannel>((resolve, reject) => {
       let channel: PostMessageChannel;
       new HeartbeatClient({
