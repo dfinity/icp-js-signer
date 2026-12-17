@@ -579,6 +579,64 @@ describe('Signer', () => {
       expect(sentRequest?.params).toHaveProperty('icrc95DerivationOrigin', 'https://example.com');
     });
 
+    it('waits for a promised derivationOrigin and adds it to params', async () => {
+      let sentRequest: JsonRpcRequest | undefined;
+      const transport: Transport = {
+        establishChannel: () =>
+          Promise.resolve(
+            createMockChannel(request => {
+              sentRequest = request;
+              return {
+                jsonrpc: '2.0',
+                id: request.id as string,
+                result: { supportedStandards: [] },
+              };
+            }),
+          ),
+      };
+      let resolveOrigin!: (origin: string | undefined) => void;
+
+      const signer = new Signer({
+        transport,
+        crypto: mockCrypto,
+        derivationOrigin: new Promise<string | undefined>(resolve => (resolveOrigin = resolve)),
+      });
+      const response = signer.getSupportedStandards();
+      await Promise.resolve();
+      expect(sentRequest).toBeUndefined();
+
+      resolveOrigin('https://example.com');
+      await response;
+
+      expect(sentRequest?.params).toHaveProperty('icrc95DerivationOrigin', 'https://example.com');
+    });
+
+    it('sends without derivationOrigin when a promised one resolves to undefined', async () => {
+      let sentRequest: JsonRpcRequest | undefined;
+      const transport: Transport = {
+        establishChannel: () =>
+          Promise.resolve(
+            createMockChannel(request => {
+              sentRequest = request;
+              return {
+                jsonrpc: '2.0',
+                id: request.id as string,
+                result: { supportedStandards: [] },
+              };
+            }),
+          ),
+      };
+
+      const signer = new Signer({
+        transport,
+        crypto: mockCrypto,
+        derivationOrigin: Promise.resolve(undefined),
+      });
+      await signer.getSupportedStandards();
+
+      expect(sentRequest?.params ?? {}).not.toHaveProperty('icrc95DerivationOrigin');
+    });
+
     it('applies custom transforms in order', async () => {
       let sentRequest: JsonRpcRequest | undefined;
       const transport: Transport = {

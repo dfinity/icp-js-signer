@@ -255,9 +255,14 @@ export interface SignerOptions<T extends Transport> {
   /**
    * Derivation origin for ICRC-95 identity derivation.
    * When set, all requests include an `icrc95DerivationOrigin` param.
+   *
+   * A promise lets the relying party determine it after constructing the
+   * signer, e.g. by reading it from its own origin: each request waits for it,
+   * and is sent without the param when it resolves to `undefined`. A rejection
+   * fails the request.
    * @see https://github.com/dfinity/wg-identity-authentication/blob/main/topics/icrc_95_derivationorigin.md
    */
-  derivationOrigin?: string;
+  derivationOrigin?: string | Promise<string | undefined>;
 }
 
 /**
@@ -289,7 +294,7 @@ export class Signer<T extends Transport = Transport> {
 
   constructor(options: SignerOptions<T>) {
     const transforms: SignerRequestTransformFn[] = [...(options.transforms ?? [])];
-    if (options.derivationOrigin) {
+    if (typeof options.derivationOrigin === 'string' && options.derivationOrigin !== '') {
       transforms.push(icrc95DerivationOriginTransform(options.derivationOrigin));
     }
     transforms.push(jsonCleanTransform);
@@ -373,6 +378,12 @@ export class Signer<T extends Transport = Transport> {
    * @param request - The JSON-RPC request to send, or a promise of it.
    */
   async sendRequest(request: JsonRpcRequest | Promise<JsonRpcRequest>): Promise<JsonRpcResponse> {
+    const { derivationOrigin } = this.#options;
+    if (derivationOrigin instanceof Promise) {
+      request = Promise.all([request, derivationOrigin]).then(([resolved, origin]) =>
+        origin === undefined ? resolved : icrc95DerivationOriginTransform(origin)(resolved),
+      );
+    }
     const opening = this.openChannel();
 
     // The caller's own rejection is the caller's error, passed on as it is
