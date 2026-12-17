@@ -665,6 +665,36 @@ describe('Signer', () => {
       expect(sentRequest?.params).toHaveProperty('icrc95DerivationOrigin', 'https://example.com');
     });
 
+    it('waits for a promised derivationOrigin made in another realm', async () => {
+      let sentRequest: JsonRpcRequest | undefined;
+      const transport: Transport = {
+        establishChannel: () =>
+          Promise.resolve(
+            createMockChannel(request => {
+              sentRequest = request;
+              return {
+                jsonrpc: '2.0',
+                id: request.id as string,
+                result: { supportedStandards: [] },
+              };
+            }),
+          ),
+      };
+      // A thenable that is not a Promise of this realm, as one from an iframe is.
+      const foreignPromise = {
+        then: (resolve: (origin: string) => void) => resolve('https://example.com'),
+      } as unknown as Promise<string>;
+
+      const signer = new Signer({
+        transport,
+        crypto: mockCrypto,
+        derivationOrigin: foreignPromise,
+      });
+      await signer.getSupportedStandards();
+
+      expect(sentRequest?.params).toHaveProperty('icrc95DerivationOrigin', 'https://example.com');
+    });
+
     it('rejects a request with the error of a derivationOrigin that rejected before it', async () => {
       const transport: Transport = {
         establishChannel: () =>

@@ -294,10 +294,16 @@ export class Signer<T extends Transport = Transport> {
 
   constructor(options: SignerOptions<T>) {
     const transforms: SignerRequestTransformFn[] = [...(options.transforms ?? [])];
-    if (options.derivationOrigin instanceof Promise) {
+    // A promise from another realm (e.g. an iframe) fails `instanceof Promise`,
+    // so anything but a string is made a promise of this realm.
+    const derivationOrigin =
+      options.derivationOrigin === undefined || typeof options.derivationOrigin === 'string'
+        ? options.derivationOrigin
+        : Promise.resolve(options.derivationOrigin);
+    if (derivationOrigin instanceof Promise) {
       // Each request awaits the same promise and rejects with its error; handled
       // here too so a rejection before the first request is not unhandled.
-      options.derivationOrigin.catch(() => undefined);
+      derivationOrigin.catch(() => undefined);
     }
 
     this.#options = {
@@ -305,6 +311,7 @@ export class Signer<T extends Transport = Transport> {
       closeTransportChannelAfter: 200,
       crypto: globalThis.crypto,
       ...options,
+      derivationOrigin,
       transforms,
     };
   }
