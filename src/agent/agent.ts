@@ -5,6 +5,7 @@ import {
   type CallRequest,
   Cbor,
   Certificate,
+  encodePath,
   Expiry,
   HttpAgent,
   IC_ROOT_KEY,
@@ -18,6 +19,7 @@ import {
   type ReadStateResponse,
   type RequestId,
   requestIdOf,
+  StateValues,
   SubmitRequestType,
   type SubmitResponse,
   type UpdateResult,
@@ -106,7 +108,7 @@ interface VerifiedCall {
 export class SignerAgent<T extends Transport = Transport> implements Agent {
   static #isInternalConstructing: boolean = false;
   readonly #options: Required<SignerAgentOptions>;
-  readonly #certificates = new Map<string, Uint8Array>();
+  readonly #certificates = new Map<string, { certificate: Certificate; raw: Uint8Array }>();
   #pending: Promise<void> = Promise.resolve();
 
   private constructor(options: Required<SignerAgentOptions>) {
@@ -227,8 +229,11 @@ export class SignerAgent<T extends Transport = Transport> implements Agent {
       throw new SignerAgentError(INVALID_RESPONSE_MESSAGE);
     }
 
-    // Store raw certificate for readState lookups, deleted on first read
-    this.#certificates.set(toHex(requestId), response.certificate);
+    // Store the certificate for readState lookups, deleted on first read
+    this.#certificates.set(toHex(requestId), {
+      certificate,
+      raw: response.certificate,
+    });
 
     return {
       requestId,
@@ -349,7 +354,8 @@ export class SignerAgent<T extends Transport = Transport> implements Agent {
   }
 
   /**
-   * Returns the raw certificate for a previously completed call.
+   * Returns the certificate for a previously completed call, raw and as the
+   * {@link Certificate} verified when the call returned.
    * The certificate is deleted after being read (single-use).
    *
    * Only supports `request_status` paths for request IDs that were
@@ -365,21 +371,29 @@ export class SignerAgent<T extends Transport = Transport> implements Agent {
     _identity?: Identity | Promise<Identity>,
     _request?: unknown,
   ): Promise<ReadStateResponse> {
+    const [path] = options.paths;
+    const encodedPath = path === undefined ? undefined : encodePath(path);
     if (
       options.paths.length !== 1 ||
-      options.paths[0].length !== 2 ||
-      new TextDecoder().decode(options.paths[0][0]) !== 'request_status'
+      encodedPath === undefined ||
+      encodedPath.length !== 2 ||
+      new TextDecoder().decode(encodedPath[0]) !== 'request_status'
     ) {
       return Promise.reject(new SignerAgentError('Given paths are not supported'));
     }
-    const requestId = options.paths[0][1] as RequestId;
+    const requestId = encodedPath[1] as RequestId;
     const key = toHex(requestId);
-    const certificate = this.#certificates.get(key);
-    if (!certificate) {
+    const stored = this.#certificates.get(key);
+    if (!stored) {
       return Promise.reject(new SignerAgentError('Certificate could not be found'));
     }
     this.#certificates.delete(key);
-    return Promise.resolve({ certificate });
+    // Only a raw `request_status` path is supported, which has no decoded value.
+    return Promise.resolve({
+      certificate: stored.raw,
+      verifiedCertificate: stored.certificate,
+      values: new StateValues(),
+    });
   }
 
   /** Queries the IC replica status via the underlying HttpAgent. */

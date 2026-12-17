@@ -579,6 +579,143 @@ describe('Signer', () => {
       expect(sentRequest?.params).toHaveProperty('icrc95DerivationOrigin', 'https://example.com');
     });
 
+    it('waits for a promised derivationOrigin and adds it to params', async () => {
+      let sentRequest: JsonRpcRequest | undefined;
+      const transport: Transport = {
+        establishChannel: () =>
+          Promise.resolve(
+            createMockChannel(request => {
+              sentRequest = request;
+              return {
+                jsonrpc: '2.0',
+                id: request.id as string,
+                result: { supportedStandards: [] },
+              };
+            }),
+          ),
+      };
+      let resolveOrigin!: (origin: string | undefined) => void;
+
+      const signer = new Signer({
+        transport,
+        crypto: mockCrypto,
+        derivationOrigin: new Promise<string | undefined>(resolve => (resolveOrigin = resolve)),
+      });
+      const response = signer.getSupportedStandards();
+      await Promise.resolve();
+      expect(sentRequest).toBeUndefined();
+
+      resolveOrigin('https://example.com');
+      await response;
+
+      expect(sentRequest?.params).toHaveProperty('icrc95DerivationOrigin', 'https://example.com');
+    });
+
+    it('sends without derivationOrigin when a promised one resolves to undefined', async () => {
+      let sentRequest: JsonRpcRequest | undefined;
+      const transport: Transport = {
+        establishChannel: () =>
+          Promise.resolve(
+            createMockChannel(request => {
+              sentRequest = request;
+              return {
+                jsonrpc: '2.0',
+                id: request.id as string,
+                result: { supportedStandards: [] },
+              };
+            }),
+          ),
+      };
+
+      const signer = new Signer({
+        transport,
+        crypto: mockCrypto,
+        derivationOrigin: Promise.resolve(undefined),
+      });
+      await signer.getSupportedStandards();
+
+      expect(sentRequest?.params ?? {}).not.toHaveProperty('icrc95DerivationOrigin');
+    });
+
+    it('adds a promised derivationOrigin after custom transforms, as a string one', async () => {
+      let sentRequest: JsonRpcRequest | undefined;
+      const transport: Transport = {
+        establishChannel: () =>
+          Promise.resolve(
+            createMockChannel(request => {
+              sentRequest = request;
+              return {
+                jsonrpc: '2.0',
+                id: request.id as string,
+                result: { supportedStandards: [] },
+              };
+            }),
+          ),
+      };
+      const replaceParams: SignerRequestTransformFn = request => ({ ...request, params: {} });
+
+      const signer = new Signer({
+        transport,
+        crypto: mockCrypto,
+        transforms: [replaceParams],
+        derivationOrigin: Promise.resolve('https://example.com'),
+      });
+      await signer.getSupportedStandards();
+
+      expect(sentRequest?.params).toHaveProperty('icrc95DerivationOrigin', 'https://example.com');
+    });
+
+    it('waits for a promised derivationOrigin made in another realm', async () => {
+      let sentRequest: JsonRpcRequest | undefined;
+      const transport: Transport = {
+        establishChannel: () =>
+          Promise.resolve(
+            createMockChannel(request => {
+              sentRequest = request;
+              return {
+                jsonrpc: '2.0',
+                id: request.id as string,
+                result: { supportedStandards: [] },
+              };
+            }),
+          ),
+      };
+      // A thenable that is not a Promise of this realm, as one from an iframe is.
+      const foreignPromise = {
+        then: (resolve: (origin: string) => void) => resolve('https://example.com'),
+      } as unknown as Promise<string>;
+
+      const signer = new Signer({
+        transport,
+        crypto: mockCrypto,
+        derivationOrigin: foreignPromise,
+      });
+      await signer.getSupportedStandards();
+
+      expect(sentRequest?.params).toHaveProperty('icrc95DerivationOrigin', 'https://example.com');
+    });
+
+    it('rejects a request with the error of a derivationOrigin that rejected before it', async () => {
+      const transport: Transport = {
+        establishChannel: () =>
+          Promise.resolve(
+            createMockChannel(request => ({
+              jsonrpc: '2.0',
+              id: request.id as string,
+              result: null,
+            })),
+          ),
+      };
+      const signer = new Signer({
+        transport,
+        crypto: mockCrypto,
+        derivationOrigin: Promise.reject(new Error('lookup failed')),
+      });
+      await new Promise(resolve => setTimeout(resolve, 0));
+
+      await expect(signer.getSupportedStandards()).rejects.toThrow('lookup failed');
+    });
+
     it('applies custom transforms in order', async () => {
       let sentRequest: JsonRpcRequest | undefined;
       const transport: Transport = {

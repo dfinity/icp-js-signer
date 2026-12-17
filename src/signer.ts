@@ -255,9 +255,14 @@ export interface SignerOptions<T extends Transport> {
   /**
    * Derivation origin for ICRC-95 identity derivation.
    * When set, all requests include an `icrc95DerivationOrigin` param.
+   *
+   * A promise lets the relying party determine it after constructing the
+   * signer, e.g. by reading it from its own origin: each request waits for it,
+   * and is sent without the param when it resolves to `undefined`. A rejection
+   * fails the request.
    * @see https://github.com/dfinity/wg-identity-authentication/blob/main/topics/icrc_95_derivationorigin.md
    */
-  derivationOrigin?: string;
+  derivationOrigin?: string | Promise<string | undefined>;
 }
 
 /**
@@ -289,16 +294,24 @@ export class Signer<T extends Transport = Transport> {
 
   constructor(options: SignerOptions<T>) {
     const transforms: SignerRequestTransformFn[] = [...(options.transforms ?? [])];
-    if (options.derivationOrigin) {
-      transforms.push(icrc95DerivationOriginTransform(options.derivationOrigin));
+    // A promise from another realm (e.g. an iframe) fails `instanceof Promise`,
+    // so anything but a string is made a promise of this realm.
+    const derivationOrigin =
+      options.derivationOrigin === undefined || typeof options.derivationOrigin === 'string'
+        ? options.derivationOrigin
+        : Promise.resolve(options.derivationOrigin);
+    if (derivationOrigin instanceof Promise) {
+      // Each request awaits the same promise and rejects with its error; handled
+      // here too so a rejection before the first request is not unhandled.
+      derivationOrigin.catch(() => undefined);
     }
-    transforms.push(jsonCleanTransform);
 
     this.#options = {
       autoCloseTransportChannel: true,
       closeTransportChannelAfter: 200,
       crypto: globalThis.crypto,
       ...options,
+      derivationOrigin,
       transforms,
     };
   }
@@ -373,6 +386,15 @@ export class Signer<T extends Transport = Transport> {
    * @param request - The JSON-RPC request to send, or a promise of it.
    */
   async sendRequest(request: JsonRpcRequest | Promise<JsonRpcRequest>): Promise<JsonRpcResponse> {
+    const { derivationOrigin } = this.#options;
+    let resolvedDerivationOrigin =
+      derivationOrigin instanceof Promise ? undefined : derivationOrigin;
+    if (derivationOrigin instanceof Promise) {
+      request = Promise.all([request, derivationOrigin]).then(([resolved, origin]) => {
+        resolvedDerivationOrigin = origin;
+        return resolved;
+      });
+    }
     const opening = this.openChannel();
 
     // The caller's own rejection is the caller's error, passed on as it is
@@ -491,7 +513,7 @@ export class Signer<T extends Transport = Transport> {
     const transform = (resolved: JsonRpcRequest): JsonRpcRequest => {
       let transformed: JsonRpcRequest;
       try {
-        transformed = this.#applyTransforms(resolved);
+        transformed = this.#applyTransforms(resolved, resolvedDerivationOrigin);
       } catch (cause) {
         throw new SignerError(
           {
@@ -824,10 +846,17 @@ export class Signer<T extends Transport = Transport> {
   }
 
   /**
-   * Applies all configured transforms to a JSON-RPC request.
+   * Applies the custom transforms to a JSON-RPC request, then adds the
+   * derivation origin, then strips values JSON cannot carry.
    * @param request - The JSON-RPC request to transform.
+   * @param derivationOrigin - The ICRC-95 derivation origin to add, if any.
    */
-  #applyTransforms(request: JsonRpcRequest): JsonRpcRequest {
-    return this.#options.transforms.reduce((req, transform) => transform(req), request);
+  #applyTransforms(request: JsonRpcRequest, derivationOrigin: string | undefined): JsonRpcRequest {
+    const custom = this.#options.transforms.reduce((req, transform) => transform(req), request);
+    const withOrigin =
+      derivationOrigin === undefined || derivationOrigin === ''
+        ? custom
+        : icrc95DerivationOriginTransform(derivationOrigin)(custom);
+    return jsonCleanTransform(withOrigin);
   }
 }

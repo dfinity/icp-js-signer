@@ -40,6 +40,12 @@ const transport = new PostMessageTransport({ url: SIGNER_URL });
 const signer = new Signer({ transport });
 ```
 
+The window has to open within the user's click, so the URL can't be awaited there. When part of it is only known later, for example a query parameter the relying party reads from its own origin, pass `url` a promise of it. If the promise has resolved by the click, the window opens at the URL directly; otherwise it opens at `about:blank` and navigates to the URL once it resolves. Start the promise early, such as when the page loads, so the window almost always opens at the URL directly.
+
+```ts
+const transport = new PostMessageTransport({ url: buildSignerUrl() }); // a Promise<string>
+```
+
 ### URL (redirect)
 
 The [ICRC-167](https://github.com/dfinity/wg-identity-authentication/blob/main/topics/icrc_167_browser_url_transport.md) URL transport communicates with a signer through top-level browser navigation instead of a `postMessage` window. Each request navigates the current page to the signer with the request in the URL hash fragment; the signer returns the response in the fragment of the relying party's `callbackUrl`. This suits flows where a popup is unavailable, such as full-page redirects to the signer.
@@ -94,6 +100,8 @@ const [attributes, delegation] = await Promise.all([
   signer.requestDelegation({ publicKey, targets }),
 ]);
 ```
+
+`url` can be a promise too. The redirect waits for it, as it waits for a pending `memoize` step, and on a signer return the flow reuses the URL it navigated to.
 
 A signer can start a flow with no extra machinery: visiting a flow's route with no response present is already a fresh start, so a signer initiates simply by navigating the user to that route (a declared callback), and the flow runs as usual.
 

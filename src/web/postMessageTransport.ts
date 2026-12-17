@@ -1,6 +1,7 @@
 import type { Transport } from '../transport.js';
 import { HeartbeatClient } from './heartbeat/client.js';
 import { PostMessageChannel } from './postMessageChannel.js';
+import { isSecureContextUrl } from './urlFlow.js';
 
 const NON_CLICK_ESTABLISHMENT_LINK =
   'https://github.com/slide-computer/signer-js/blob/main/packages/signer-web/README.md#channels-must-be-established-in-a-click-handler';
@@ -10,8 +11,17 @@ export class PostMessageTransportError extends Error {}
 
 /** Options for creating a {@link PostMessageTransport}. */
 export interface PostMessageTransportOptions {
-  /** The signer's RPC URL. Must be a secure context (HTTPS, localhost, or 127.0.0.1). */
-  url: string;
+  /**
+   * The signer's RPC URL. Must be a secure context: HTTPS, or HTTP on a loopback host.
+   *
+   * A promise lets a relying party finish building the URL (e.g. a query
+   * parameter it reads from its own origin) without delaying the click that
+   * opens the signer window. When the promise has resolved by the time
+   * {@link PostMessageTransport.establishChannel} is called, the window opens at
+   * the URL directly. Otherwise it opens at `about:blank` within the click and
+   * navigates to the URL once the promise resolves.
+   */
+  url: string | Promise<string>;
   /**
    * Window features string passed to `window.open()`.
    * @example "toolbar=0,location=0,menubar=0,width=500,height=500,left=100,top=100"
@@ -100,22 +110,29 @@ if (globalThis.window) {
  */
 export class PostMessageTransport implements Transport {
   readonly #options: Required<PostMessageTransportOptions>;
+  // The signer URL once known: the `url` option itself when it is a string,
+  // or the value its promise resolved to. A promise can't be inspected
+  // synchronously, and the window has to open synchronously within the click.
+  #resolvedUrl?: string;
+  // The name the signer window is opened with, so this transport reuses its
+  // window while it is still open instead of opening another.
+  readonly #windowName: string;
 
   constructor(options: PostMessageTransportOptions) {
-    const isSecureContext = (() => {
-      try {
-        const url = new URL(options.url);
-        return (
-          url.protocol === 'https:' ||
-          url.hostname === '127.0.0.1' ||
-          url.hostname.split('.').slice(-1)[0] === 'localhost'
-        );
-      } catch {
-        return false;
+    if (typeof options.url === 'string') {
+      if (!isSecureContextUrl(options.url)) {
+        throw new PostMessageTransportError('Invalid signer RPC url');
       }
-    })();
-    if (!isSecureContext) {
-      throw new PostMessageTransportError('Invalid signer RPC url');
+      this.#resolvedUrl = options.url;
+    } else {
+      options.url.then(
+        url => {
+          this.#resolvedUrl = url;
+        },
+        // `establishChannel` reports a rejected URL when it awaits it; ignored
+        // here so a rejection before then is not unhandled.
+        () => undefined,
+      );
     }
 
     this.#options = {
@@ -132,14 +149,18 @@ export class PostMessageTransport implements Transport {
       detectNonClickEstablishment: true,
       ...options,
     };
+    this.#windowName = `signer-window-${this.#options.crypto.randomUUID()}`;
   }
 
   /**
    * Opens the signer window and establishes a communication channel
-   * via the ICRC-29 heartbeat handshake.
+   * via the ICRC-29 heartbeat handshake. When the `url` option is a promise
+   * that has not resolved yet, the window opens at `about:blank` and navigates
+   * to the URL once it resolves; a URL that rejects or is not a secure context
+   * closes the window instead.
    * @throws {PostMessageTransportError} If called outside a click handler
    *   (when `detectNonClickEstablishment` is enabled), if the window
-   *   cannot be opened, or if the handshake times out.
+   *   cannot be opened or is closed, or if the handshake times out.
    */
   establishChannel(): Promise<PostMessageChannel> {
     if (this.#options.detectNonClickEstablishment && !withinClick) {
@@ -149,11 +170,15 @@ export class PostMessageTransport implements Transport {
         ),
       );
     }
+    const url = this.#resolvedUrl;
+    if (url !== undefined && !isSecureContextUrl(url)) {
+      return Promise.reject(new PostMessageTransportError('Invalid signer RPC url'));
+    }
     let signerWindow: Window;
     try {
       const result = this.#options.window.open(
-        this.#options.url,
-        `${new URL(this.#options.url).origin}-signer-window`,
+        url ?? 'about:blank',
+        this.#windowName,
         this.#options.windowOpenerFeatures,
       );
       if (!result) {
@@ -165,6 +190,22 @@ export class PostMessageTransport implements Transport {
         new PostMessageTransportError(
           error instanceof Error ? error.message : 'Signer window could not be opened',
         ),
+      );
+    }
+
+    if (url === undefined) {
+      void Promise.resolve(this.#options.url).then(
+        resolvedUrl => {
+          if (signerWindow.closed) {
+            return;
+          }
+          if (isSecureContextUrl(resolvedUrl)) {
+            signerWindow.location.replace(resolvedUrl);
+          } else {
+            signerWindow.close();
+          }
+        },
+        () => signerWindow.close(),
       );
     }
 

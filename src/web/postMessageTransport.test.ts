@@ -99,6 +99,24 @@ describe('PostMessageTransport', () => {
       ).not.toThrow();
     });
 
+    it('accepts other loopback URLs', () => {
+      for (const url of ['http://127.0.0.2:8080', 'http://[::1]:8080']) {
+        expect(
+          () => new PostMessageTransport({ url, detectNonClickEstablishment: false }),
+        ).not.toThrow();
+      }
+    });
+
+    it('rejects a non-http scheme on a loopback host', () => {
+      expect(
+        () =>
+          new PostMessageTransport({
+            url: 'ftp://localhost/sign',
+            detectNonClickEstablishment: false,
+          }),
+      ).toThrow(PostMessageTransportError);
+    });
+
     it('accepts 127.0.0.1 URLs', () => {
       expect(
         () =>
@@ -144,6 +162,160 @@ describe('PostMessageTransport', () => {
       expect(mockWindow.open).toHaveBeenCalled();
       expect(channel).toBeDefined();
       expect(channel.closed).toBe(false);
+    });
+
+    it('opens the window at a promised url directly once it has resolved', async () => {
+      const mockWindow = createMockWindow();
+      const signerOrigin = 'https://signer.example.com';
+      const signerWindow = createMockSignerWindow(mockWindow, signerOrigin);
+      mockWindow.open = vi.fn(() => signerWindow) as any;
+
+      const transport = new PostMessageTransport({
+        url: Promise.resolve(`${signerOrigin}/sign`),
+        window: mockWindow,
+        crypto: mockCrypto,
+        detectNonClickEstablishment: false,
+        statusPollingRate: 10,
+        establishTimeout: 1000,
+      });
+      await Promise.resolve();
+
+      const channel = await transport.establishChannel();
+
+      expect(mockWindow.open).toHaveBeenCalledWith(
+        `${signerOrigin}/sign`,
+        'signer-window-heartbeat-1',
+        '',
+      );
+      expect(channel.closed).toBe(false);
+    });
+
+    it('reuses the window name of the transport each time it opens', async () => {
+      const mockWindow = createMockWindow();
+      const signerOrigin = 'https://signer.example.com';
+      mockWindow.open = vi.fn(() => createMockSignerWindow(mockWindow, signerOrigin)) as any;
+      const options = {
+        url: `${signerOrigin}/sign`,
+        window: mockWindow,
+        crypto: mockCrypto,
+        detectNonClickEstablishment: false,
+        statusPollingRate: 10,
+        establishTimeout: 1000,
+      };
+      const transport = new PostMessageTransport(options);
+      const otherTransport = new PostMessageTransport(options);
+
+      await transport.establishChannel();
+      await transport.establishChannel();
+      await otherTransport.establishChannel();
+
+      const names = vi.mocked(mockWindow.open).mock.calls.map(call => call[1]);
+      expect(names[0]).toBe(names[1]);
+      expect(names[2]).not.toBe(names[0]);
+    });
+
+    it('opens about:blank within the call and navigates once a pending url resolves', async () => {
+      const mockWindow = createMockWindow();
+      const signerOrigin = 'https://signer.example.com';
+      const signerWindow = Object.assign(createMockSignerWindow(mockWindow, signerOrigin), {
+        location: { replace: vi.fn() },
+      });
+      mockWindow.open = vi.fn(() => signerWindow) as any;
+      let resolveUrl!: (url: string) => void;
+
+      const transport = new PostMessageTransport({
+        url: new Promise<string>(resolve => (resolveUrl = resolve)),
+        window: mockWindow,
+        crypto: mockCrypto,
+        detectNonClickEstablishment: false,
+        statusPollingRate: 10,
+        establishTimeout: 1000,
+      });
+
+      const channelPromise = transport.establishChannel();
+      expect(mockWindow.open).toHaveBeenCalledWith('about:blank', 'signer-window-heartbeat-1', '');
+      expect(signerWindow.location.replace).not.toHaveBeenCalled();
+
+      resolveUrl(`${signerOrigin}/sign`);
+      const channel = await channelPromise;
+
+      expect(signerWindow.location.replace).toHaveBeenCalledWith(`${signerOrigin}/sign`);
+      expect(channel.closed).toBe(false);
+    });
+
+    it('closes the window instead of navigating when a pending url rejects', async () => {
+      const mockWindow = createMockWindow();
+      const signerWindow = Object.assign(
+        createMockSignerWindow(mockWindow, 'https://signer.example.com'),
+        { location: { replace: vi.fn() } },
+      );
+      signerWindow.close = vi.fn(() => (signerWindow.closed = true)) as any;
+      mockWindow.open = vi.fn(() => signerWindow) as any;
+      let rejectUrl!: (error: Error) => void;
+
+      const transport = new PostMessageTransport({
+        url: new Promise<string>((_resolve, reject) => (rejectUrl = reject)),
+        window: mockWindow,
+        crypto: mockCrypto,
+        detectNonClickEstablishment: false,
+        statusPollingRate: 10,
+      });
+
+      const channelPromise = transport.establishChannel();
+      rejectUrl(new Error('lookup failed'));
+
+      await expect(channelPromise).rejects.toThrow(PostMessageTransportError);
+      expect(signerWindow.close).toHaveBeenCalled();
+      expect(signerWindow.location.replace).not.toHaveBeenCalled();
+    });
+
+    it('closes the window instead of navigating when a pending url is not a secure context', async () => {
+      const mockWindow = createMockWindow();
+      const signerWindow = Object.assign(
+        createMockSignerWindow(mockWindow, 'http://signer.example.com'),
+        { location: { replace: vi.fn() } },
+      );
+      signerWindow.close = vi.fn(() => (signerWindow.closed = true)) as any;
+      mockWindow.open = vi.fn(() => signerWindow) as any;
+      let resolveUrl!: (url: string) => void;
+
+      const transport = new PostMessageTransport({
+        url: new Promise<string>(resolve => (resolveUrl = resolve)),
+        window: mockWindow,
+        crypto: mockCrypto,
+        detectNonClickEstablishment: false,
+        statusPollingRate: 10,
+      });
+
+      const channelPromise = transport.establishChannel();
+      resolveUrl('http://signer.example.com/sign');
+
+      await expect(channelPromise).rejects.toThrow(PostMessageTransportError);
+      expect(signerWindow.close).toHaveBeenCalled();
+      expect(signerWindow.location.replace).not.toHaveBeenCalled();
+    });
+
+    it('rejects once the window is closed while a pending url never settles', async () => {
+      const mockWindow = createMockWindow();
+      const signerWindow = Object.assign(
+        createMockSignerWindow(mockWindow, 'https://signer.example.com'),
+        { location: { replace: vi.fn() } },
+      );
+      mockWindow.open = vi.fn(() => signerWindow) as any;
+
+      const transport = new PostMessageTransport({
+        url: new Promise<string>(() => undefined),
+        window: mockWindow,
+        crypto: mockCrypto,
+        detectNonClickEstablishment: false,
+        statusPollingRate: 10,
+      });
+
+      const channelPromise = transport.establishChannel();
+      signerWindow.closed = true;
+
+      await expect(channelPromise).rejects.toThrow(PostMessageTransportError);
+      expect(signerWindow.location.replace).not.toHaveBeenCalled();
     });
 
     it('throws when window.open returns null', async () => {

@@ -2,7 +2,9 @@ import {
   type CallOptions,
   Cbor,
   Certificate,
+  KnownPath,
   LookupPathStatus,
+  pollForResponse,
   SubmitRequestType,
 } from '@icp-sdk/core/agent';
 import { Principal } from '@icp-sdk/core/principal';
@@ -380,6 +382,41 @@ describe('SignerAgent', () => {
       );
 
       expect(result.certificate).toEqual(RAW_CERTIFICATE);
+      expect(result.verifiedCertificate).toBe(mockCertificate);
+    });
+
+    it('lets the agent package poll a call it made for its reply', async () => {
+      // The polling helper looks labels up as bytes, as a real certificate allows.
+      mockCertificate.lookup_path.mockImplementation((path: unknown[]) => {
+        const last = path[path.length - 1];
+        const label = last instanceof Uint8Array ? new TextDecoder().decode(last) : last;
+        if (label === 'reply') {
+          return { status: LookupPathStatus.Found, value: REPLY };
+        }
+        if (label === 'status') {
+          return { status: LookupPathStatus.Found, value: new TextEncoder().encode('replied') };
+        }
+        return { status: LookupPathStatus.Absent };
+      });
+      const agent = await createAgent();
+      await agent.call(CANISTER_ID, CALL_FIELDS);
+
+      const result = await pollForResponse(agent, CANISTER_ID, REQUEST_ID);
+
+      expect(result.reply).toEqual(REPLY);
+      expect(result.rawCertificate).toEqual(RAW_CERTIFICATE);
+    });
+
+    it('rejects a known path', async () => {
+      const agent = await createAgent();
+      await agent.call(CANISTER_ID, CALL_FIELDS);
+
+      await expect(
+        agent.readState(
+          { canisterId: CANISTER_ID },
+          { paths: [new KnownPath(['request_status', REQUEST_ID, 'status'], bytes => bytes)] },
+        ),
+      ).rejects.toThrow('Given paths are not supported');
     });
 
     it('deletes certificate after readState', async () => {
