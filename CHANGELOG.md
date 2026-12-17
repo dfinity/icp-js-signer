@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### BREAKING CHANGE
+
+- the `@icp-sdk/core` peer range is now `^6.1.0`, as
+`SignerAgent` needs core 6.1's `Agent.readState` contract. Apps on core
+6.0.x need to upgrade core to 6.1.
+
+### Feat
+
+- accept promises of the signer url and derivation origin, and support @icp-sdk/core 6.1 (#75)
+
 ## 6.1.1 (2026-11-16)
 
 ### Fix
