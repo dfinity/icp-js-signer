@@ -136,11 +136,12 @@ export class PostMessageTransport implements Transport {
       }
       this.#resolvedUrl = options.url;
     } else {
-      // A rejected URL is reported by `establishChannel`, which awaits it.
       options.url.then(
         url => {
           this.#resolvedUrl = url;
         },
+        // `establishChannel` reports a rejected URL when it awaits it; ignored
+        // here so a rejection before then is not unhandled.
         () => undefined,
       );
     }
