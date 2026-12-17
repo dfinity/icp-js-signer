@@ -637,6 +637,55 @@ describe('Signer', () => {
       expect(sentRequest?.params ?? {}).not.toHaveProperty('icrc95DerivationOrigin');
     });
 
+    it('adds a promised derivationOrigin after custom transforms, as a string one', async () => {
+      let sentRequest: JsonRpcRequest | undefined;
+      const transport: Transport = {
+        establishChannel: () =>
+          Promise.resolve(
+            createMockChannel(request => {
+              sentRequest = request;
+              return {
+                jsonrpc: '2.0',
+                id: request.id as string,
+                result: { supportedStandards: [] },
+              };
+            }),
+          ),
+      };
+      const replaceParams: SignerRequestTransformFn = request => ({ ...request, params: {} });
+
+      const signer = new Signer({
+        transport,
+        crypto: mockCrypto,
+        transforms: [replaceParams],
+        derivationOrigin: Promise.resolve('https://example.com'),
+      });
+      await signer.getSupportedStandards();
+
+      expect(sentRequest?.params).toHaveProperty('icrc95DerivationOrigin', 'https://example.com');
+    });
+
+    it('rejects a request with the error of a derivationOrigin that rejected before it', async () => {
+      const transport: Transport = {
+        establishChannel: () =>
+          Promise.resolve(
+            createMockChannel(request => ({
+              jsonrpc: '2.0',
+              id: request.id as string,
+              result: null,
+            })),
+          ),
+      };
+      const signer = new Signer({
+        transport,
+        crypto: mockCrypto,
+        derivationOrigin: Promise.reject(new Error('lookup failed')),
+      });
+      await new Promise(resolve => setTimeout(resolve, 0));
+
+      await expect(signer.getSupportedStandards()).rejects.toThrow('lookup failed');
+    });
+
     it('applies custom transforms in order', async () => {
       let sentRequest: JsonRpcRequest | undefined;
       const transport: Transport = {

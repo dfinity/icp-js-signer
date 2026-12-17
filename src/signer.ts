@@ -294,10 +294,11 @@ export class Signer<T extends Transport = Transport> {
 
   constructor(options: SignerOptions<T>) {
     const transforms: SignerRequestTransformFn[] = [...(options.transforms ?? [])];
-    if (typeof options.derivationOrigin === 'string' && options.derivationOrigin !== '') {
-      transforms.push(icrc95DerivationOriginTransform(options.derivationOrigin));
+    if (options.derivationOrigin instanceof Promise) {
+      // Each request awaits the same promise and rejects with its error; handled
+      // here too so a rejection before the first request is not unhandled.
+      options.derivationOrigin.catch(() => undefined);
     }
-    transforms.push(jsonCleanTransform);
 
     this.#options = {
       autoCloseTransportChannel: true,
@@ -379,10 +380,13 @@ export class Signer<T extends Transport = Transport> {
    */
   async sendRequest(request: JsonRpcRequest | Promise<JsonRpcRequest>): Promise<JsonRpcResponse> {
     const { derivationOrigin } = this.#options;
+    let resolvedDerivationOrigin =
+      derivationOrigin instanceof Promise ? undefined : derivationOrigin;
     if (derivationOrigin instanceof Promise) {
-      request = Promise.all([request, derivationOrigin]).then(([resolved, origin]) =>
-        origin === undefined ? resolved : icrc95DerivationOriginTransform(origin)(resolved),
-      );
+      request = Promise.all([request, derivationOrigin]).then(([resolved, origin]) => {
+        resolvedDerivationOrigin = origin;
+        return resolved;
+      });
     }
     const opening = this.openChannel();
 
@@ -502,7 +506,7 @@ export class Signer<T extends Transport = Transport> {
     const transform = (resolved: JsonRpcRequest): JsonRpcRequest => {
       let transformed: JsonRpcRequest;
       try {
-        transformed = this.#applyTransforms(resolved);
+        transformed = this.#applyTransforms(resolved, resolvedDerivationOrigin);
       } catch (cause) {
         throw new SignerError(
           {
@@ -835,10 +839,17 @@ export class Signer<T extends Transport = Transport> {
   }
 
   /**
-   * Applies all configured transforms to a JSON-RPC request.
+   * Applies the custom transforms to a JSON-RPC request, then adds the
+   * derivation origin, then strips values JSON cannot carry.
    * @param request - The JSON-RPC request to transform.
+   * @param derivationOrigin - The ICRC-95 derivation origin to add, if any.
    */
-  #applyTransforms(request: JsonRpcRequest): JsonRpcRequest {
-    return this.#options.transforms.reduce((req, transform) => transform(req), request);
+  #applyTransforms(request: JsonRpcRequest, derivationOrigin: string | undefined): JsonRpcRequest {
+    const custom = this.#options.transforms.reduce((req, transform) => transform(req), request);
+    const withOrigin =
+      derivationOrigin === undefined || derivationOrigin === ''
+        ? custom
+        : icrc95DerivationOriginTransform(derivationOrigin)(custom);
+    return jsonCleanTransform(withOrigin);
   }
 }
