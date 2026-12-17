@@ -262,6 +262,28 @@ describe('PostMessageTransport', () => {
       expect(signerWindow.location.replace).not.toHaveBeenCalled();
     });
 
+    it('rejects once the window is closed while a pending url never settles', async () => {
+      const mockWindow = createMockWindow();
+      const signerWindow = Object.assign(
+        createMockSignerWindow(mockWindow, 'https://signer.example.com'),
+        { location: { replace: vi.fn() } },
+      );
+      mockWindow.open = vi.fn(() => signerWindow) as any;
+
+      const transport = new PostMessageTransport({
+        url: new Promise<string>(() => undefined),
+        window: mockWindow,
+        detectNonClickEstablishment: false,
+        statusPollingRate: 10,
+      });
+
+      const channelPromise = transport.establishChannel();
+      signerWindow.closed = true;
+
+      await expect(channelPromise).rejects.toThrow('Signer window was closed');
+      expect(signerWindow.location.replace).not.toHaveBeenCalled();
+    });
+
     it('throws when window.open returns null', async () => {
       const mockWindow = createMockWindow();
       mockWindow.open = vi.fn(() => null) as any;

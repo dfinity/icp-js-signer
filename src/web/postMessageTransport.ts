@@ -215,19 +215,31 @@ export class PostMessageTransport implements Transport {
   // Navigates a window opened at `about:blank` to the signer URL once the `url`
   // promise resolves, closing it when there is no URL to navigate to.
   async #navigate(signerWindow: Window): Promise<void> {
-    let url: string;
+    // Polls the window while the url is pending, so a window the user closes
+    // fails establishment then rather than whenever the url settles.
+    let closedPoll: ReturnType<typeof setInterval> | undefined;
+    const closed = new Promise<undefined>(resolve => {
+      closedPoll = setInterval(() => {
+        if (signerWindow.closed) {
+          resolve(undefined);
+        }
+      }, this.#options.statusPollingRate);
+    });
+    let url: string | undefined;
     try {
-      url = await this.#options.url;
+      url = await Promise.race([this.#options.url, closed]);
     } catch {
       signerWindow.close();
       throw new PostMessageTransportError('Signer RPC url could not be resolved');
+    } finally {
+      clearInterval(closedPoll);
+    }
+    if (url === undefined || signerWindow.closed) {
+      throw new PostMessageTransportError('Signer window was closed');
     }
     if (!isSecureSignerUrl(url)) {
       signerWindow.close();
       throw new PostMessageTransportError('Invalid signer RPC url');
-    }
-    if (signerWindow.closed) {
-      throw new PostMessageTransportError('Signer window was closed');
     }
     signerWindow.location.replace(url);
   }

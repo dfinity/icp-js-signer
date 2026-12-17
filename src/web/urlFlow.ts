@@ -209,13 +209,17 @@ export class UrlFlow {
 
     // Hold the redirect until a promised url is known, as for a pending
     // `memoize` step. A rejected url leaves `#url` unset, which the navigation
-    // sink refuses.
-    if (this.#url === undefined && typeof options.url !== 'string') {
-      const release = this.hold();
+    // sink refuses. On a signer return that restored the url it navigated to,
+    // the promise is not needed, but its rejection is still handled.
+    if (typeof options.url !== 'string') {
+      const needsUrl = this.#url === undefined;
+      const release = needsUrl ? this.hold() : () => undefined;
       options.url
         .then(
           url => {
-            this.#url = url;
+            if (needsUrl) {
+              this.#url = url;
+            }
           },
           () => undefined,
         )

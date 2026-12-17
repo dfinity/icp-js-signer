@@ -232,6 +232,43 @@ describe('UrlTransport', () => {
       expect(location.assign.mock.calls[0][0].startsWith(`${URL_}#`)).toBe(true);
     });
 
+    it('continues a signer return on the url it saved when the promised url rejects', async () => {
+      const storage = createStorage();
+
+      // Load 1: the promised url resolves and the flow navigates to it.
+      const location1 = createLocation();
+      const transport1 = new UrlTransport(
+        options({ url: Promise.resolve(URL_), storage, location: location1 }),
+      );
+      const channel1 = await transport1.establishChannel();
+      await channel1.send({ jsonrpc: '2.0', id: 1, method: 'icrc34_delegation' }); // slot 0
+      await microtask();
+      await tick();
+      expect(location1.assign).toHaveBeenCalledOnce();
+
+      // Load 2: the signer returns, and this load's url promise rejects. The
+      // second hop goes to the url saved on load 1.
+      const location2 = createLocation(
+        hashFor({ message: JSON.stringify(response(1, { ok: true })), state: 'S' }),
+      );
+      const transport2 = new UrlTransport(
+        options({
+          url: Promise.reject(new Error('lookup failed')),
+          storage,
+          location: location2,
+          crypto: { randomUUID: () => 'S2' } as Pick<Crypto, 'randomUUID'>,
+        }),
+      );
+      const channel2 = await transport2.establishChannel();
+      await channel2.send({ jsonrpc: '2.0', id: 1, method: 'icrc34_delegation' }); // slot 0, replayed
+      await channel2.send({ jsonrpc: '2.0', id: 2, method: 'icrc_attributes' }); // slot 1, second hop
+      await microtask();
+      await tick();
+
+      expect(location2.assign).toHaveBeenCalledOnce();
+      expect(location2.assign.mock.calls[0][0].startsWith(`${URL_}#`)).toBe(true);
+    });
+
     it('refuses to navigate to a promised url that is not a secure context', async () => {
       const location = createLocation();
       const transport = new UrlTransport(
