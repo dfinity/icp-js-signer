@@ -1,6 +1,7 @@
 import type { Transport } from '../transport.js';
 import { HeartbeatClient } from './heartbeat/client.js';
 import { PostMessageChannel } from './postMessageChannel.js';
+import { isSecureContextUrl } from './urlFlow.js';
 
 const NON_CLICK_ESTABLISHMENT_LINK =
   'https://github.com/slide-computer/signer-js/blob/main/packages/signer-web/README.md#channels-must-be-established-in-a-click-handler';
@@ -11,7 +12,7 @@ export class PostMessageTransportError extends Error {}
 /** Options for creating a {@link PostMessageTransport}. */
 export interface PostMessageTransportOptions {
   /**
-   * The signer's RPC URL. Must be a secure context (HTTPS, localhost, or 127.0.0.1).
+   * The signer's RPC URL. Must be a secure context: HTTPS, or HTTP on a loopback host.
    *
    * A promise lets a relying party finish building the URL (e.g. a query
    * parameter it reads from its own origin) without delaying the click that
@@ -86,21 +87,6 @@ export interface PostMessageTransportOptions {
   detectNonClickEstablishment?: boolean;
 }
 
-// Whether `value` is a URL a signer window may be opened at: HTTPS, or a
-// localhost or 127.0.0.1 host.
-const isSecureSignerUrl = (value: string): boolean => {
-  try {
-    const url = new URL(value);
-    return (
-      url.protocol === 'https:' ||
-      url.hostname === '127.0.0.1' ||
-      url.hostname.split('.').slice(-1)[0] === 'localhost'
-    );
-  } catch {
-    return false;
-  }
-};
-
 // Tracks whether we're inside a click event handler.
 // Capture phase sets true, bubble phase resets to false.
 let withinClick = false;
@@ -134,7 +120,7 @@ export class PostMessageTransport implements Transport {
 
   constructor(options: PostMessageTransportOptions) {
     if (typeof options.url === 'string') {
-      if (!isSecureSignerUrl(options.url)) {
+      if (!isSecureContextUrl(options.url)) {
         throw new PostMessageTransportError('Invalid signer RPC url');
       }
       this.#resolvedUrl = options.url;
@@ -185,7 +171,7 @@ export class PostMessageTransport implements Transport {
       );
     }
     const url = this.#resolvedUrl;
-    if (url !== undefined && !isSecureSignerUrl(url)) {
+    if (url !== undefined && !isSecureContextUrl(url)) {
       return Promise.reject(new PostMessageTransportError('Invalid signer RPC url'));
     }
     let signerWindow: Window;
@@ -213,7 +199,7 @@ export class PostMessageTransport implements Transport {
           if (signerWindow.closed) {
             return;
           }
-          if (isSecureSignerUrl(resolvedUrl)) {
+          if (isSecureContextUrl(resolvedUrl)) {
             signerWindow.location.replace(resolvedUrl);
           } else {
             signerWindow.close();

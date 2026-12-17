@@ -13,7 +13,7 @@ const isLoopbackHost = (hostname: string): boolean =>
 // Whether `value` is a secure-context URL: `https` on any host, or `http` only
 // on a loopback host. Everything else — a non-`http(s)` scheme (e.g. `ftp:`) or
 // plain `http` on a remote host — is rejected. Shared with `UrlTransport` and
-// re-asserted at the navigation sink, so a URL restored from storage on the
+// `PostMessageTransport`, and re-asserted at the navigation sink, so a URL restored from storage on the
 // return load is re-checked, not just the one the constructor validated.
 export const isSecureContextUrl = (value: string): boolean => {
   try {

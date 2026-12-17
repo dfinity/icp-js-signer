@@ -99,6 +99,24 @@ describe('PostMessageTransport', () => {
       ).not.toThrow();
     });
 
+    it('accepts other loopback URLs', () => {
+      for (const url of ['http://127.0.0.2:8080', 'http://[::1]:8080']) {
+        expect(
+          () => new PostMessageTransport({ url, detectNonClickEstablishment: false }),
+        ).not.toThrow();
+      }
+    });
+
+    it('rejects a non-http scheme on a loopback host', () => {
+      expect(
+        () =>
+          new PostMessageTransport({
+            url: 'ftp://localhost/sign',
+            detectNonClickEstablishment: false,
+          }),
+      ).toThrow(PostMessageTransportError);
+    });
+
     it('accepts 127.0.0.1 URLs', () => {
       expect(
         () =>

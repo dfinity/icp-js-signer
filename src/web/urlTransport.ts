@@ -8,7 +8,7 @@ export class UrlTransportError extends Error {}
 /** Options for creating a {@link UrlTransport}. */
 export interface UrlTransportOptions {
   /**
-   * The signer's ICRC-167 transport URL. Must be a secure context (HTTPS, localhost, or 127.0.0.1).
+   * The signer's ICRC-167 transport URL. Must be a secure context: HTTPS, or HTTP on a loopback host.
    *
    * A promise lets a relying party finish building the URL (e.g. a query
    * parameter it reads from its own origin) before the flow leaves the page:
